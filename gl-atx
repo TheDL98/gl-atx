@@ -1,82 +1,273 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+readonly VERSION="1.1.0"
+readonly EX_OK=0
+readonly EX_GENERAL=1
+readonly EX_USAGE=2
+readonly EX_DEVICE=3
+readonly EX_COMM=4
+readonly EX_CANCELLED=5
+readonly EX_TIMEOUT=6
+
 device="${GLATX_DEVICE:-/dev/ttyACM0}"
 command_name=""
 assume_yes=0
 force_duration=""
+output_format="human"
+timeout=2
+dry_run=0
+quiet=0
+verbose=0
+wait_state=""
+wait_timeout=30
 
 usage() {
     cat <<'EOF'
-Usage: gl-atx [--device PATH] [--yes] status|serial|power|power-force MS|reset
+Usage: gl-atx [OPTIONS] COMMAND
 
-  status  Read the target PC's power state
-  serial  Read the board serial number
-  power   Send a short power-button press
-  power-force MS
-          Send a long power-button press for MS milliseconds (1-60000)
-  reset   Send a reset-button press
+Commands:
+  status              Read the target PC's power state
+  serial              Read the board serial number
+  power               Send a short power-button press
+  power-force MS      Send a long power-button press (1-60000 ms)
+  reset               Send a reset-button press
+  doctor              Check serial access and board communication
+  completion bash|zsh Print shell completion configuration
 
-Power, power-force, and reset actions ask for confirmation unless --yes is supplied.
-Set GLATX_DEVICE to use a different serial device.
+Options:
+  -d, --device PATH   Serial device (default: GLATX_DEVICE or /dev/ttyACM0)
+  -y, --yes           Skip confirmation for power and reset actions
+      --json          Emit machine-readable JSON
+      --plain         Emit stable key=value output
+      --timeout SEC   Serial response timeout (default: 2)
+      --wait-state STATE
+                      Wait for off, on, or sleep after an action
+      --wait-timeout SEC
+                      Maximum wait time (default: 30)
+      --dry-run       Describe an action without sending it
+  -q, --quiet         Suppress informational output
+  -v, --verbose       Print diagnostic details
+      --version       Print the gl-atx version
+  -h, --help          Show this help
 EOF
 }
 
 fail() {
     printf 'gl-atx: %s\n' "$*" >&2
-    exit 1
+    exit "${2:-$EX_GENERAL}"
+}
+
+emit_verbose() {
+    if ((verbose)); then
+        printf 'gl-atx: %s\n' "$*" >&2
+    fi
+}
+
+json_escape() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    value="${value//$'\n'/\\n}"
+    value="${value//$'\r'/\\r}"
+    value="${value//$'\t'/\\t}"
+    printf '%s' "$value"
 }
 
 while (($#)); do
     case "$1" in
-        --device)
-            (($# >= 2)) || fail "--device requires a path"
+        -d|--device)
+            (($# >= 2)) || fail "--device requires a path" "$EX_USAGE"
             device="$2"
             shift 2
             ;;
-        --yes)
+        -y|--yes)
             assume_yes=1
             shift
             ;;
+        --json)
+            output_format="json"
+            shift
+            ;;
+        --plain)
+            output_format="plain"
+            shift
+            ;;
+        --timeout)
+            (($# >= 2)) || fail "--timeout requires seconds" "$EX_USAGE"
+            timeout="$2"
+            shift 2
+            ;;
+        --wait-state)
+            (($# >= 2)) || fail "--wait-state requires off, on, or sleep" "$EX_USAGE"
+            wait_state="$2"
+            shift 2
+            ;;
+        --wait-timeout)
+            (($# >= 2)) || fail "--wait-timeout requires seconds" "$EX_USAGE"
+            wait_timeout="$2"
+            shift 2
+            ;;
+        --dry-run)
+            dry_run=1
+            shift
+            ;;
+        -q|--quiet)
+            quiet=1
+            shift
+            ;;
+        -v|--verbose)
+            verbose=1
+            shift
+            ;;
+        --version)
+            printf '%s\n' "$VERSION"
+            exit "$EX_OK"
+            ;;
         -h|--help)
             usage
-            exit 0
+            exit "$EX_OK"
             ;;
-        status|serial|power|reset)
-            [[ -z "$command_name" ]] || fail "choose one command"
+        status|serial|power|reset|doctor|completion)
+            [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
             command_name="$1"
             shift
             ;;
+        bash|zsh)
+            [[ "$command_name" == "completion" ]] || fail "bash or zsh is only valid after completion" "$EX_USAGE"
+            force_duration="$1"
+            shift
+            ;;
         power-force)
-            [[ -z "$command_name" ]] || fail "choose one command"
-            (($# >= 2)) || fail "power-force requires a duration in milliseconds"
+            [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
+            (($# >= 2)) || fail "power-force requires a duration in milliseconds" "$EX_USAGE"
             command_name="$1"
             force_duration="$2"
             shift 2
             ;;
         *)
-            fail "unknown argument: $1"
+            fail "unknown argument: $1" "$EX_USAGE"
             ;;
     esac
 done
 
-[[ -n "$command_name" ]] || { usage >&2; exit 2; }
+[[ "$timeout" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "--timeout must be a positive number" "$EX_USAGE"
+[[ "$wait_timeout" =~ ^[0-9]+$ ]] || fail "--wait-timeout must be a positive integer" "$EX_USAGE"
+[[ -z "$wait_state" || "$wait_state" == off || "$wait_state" == on || "$wait_state" == sleep ]] ||
+    fail "--wait-state must be off, on, or sleep" "$EX_USAGE"
+
+[[ -n "$command_name" ]] || { usage >&2; exit "$EX_USAGE"; }
 
 if [[ "$command_name" == "power-force" ]]; then
-    [[ "$force_duration" =~ ^[0-9]{1,5}$ ]] || fail "power-force duration must be an integer from 1 to 60000 milliseconds"
-    ((10#$force_duration >= 1 && 10#$force_duration <= 60000)) || fail "power-force duration must be an integer from 1 to 60000 milliseconds"
+    [[ "$force_duration" =~ ^[0-9]{1,5}$ ]] ||
+        fail "power-force duration must be an integer from 1 to 60000 milliseconds" "$EX_USAGE"
+    ((10#$force_duration >= 1 && 10#$force_duration <= 60000)) ||
+        fail "power-force duration must be an integer from 1 to 60000 milliseconds" "$EX_USAGE"
 fi
 
-if [[ ! -e "$device" ]]; then
-    fail "serial device not found: $device"
+if [[ "$command_name" == "completion" ]]; then
+    case "${force_duration:-}" in
+        bash)
+            cat <<'EOF'
+_gl_atx_completion() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    if ((COMP_CWORD == 1)); then
+        COMPREPLY=( $(compgen -W "status serial power power-force reset doctor completion" -- "$cur") )
+    elif [[ "$prev" == "--device" || "$prev" == "-d" ]]; then
+        COMPREPLY=( $(compgen -f -- "$cur") )
+    elif [[ "$prev" == completion ]]; then
+        COMPREPLY=( $(compgen -W "bash zsh" -- "$cur") )
+    else
+        COMPREPLY=( $(compgen -W "--device --yes --json --plain --timeout --wait-state --wait-timeout --dry-run --quiet --verbose --version --help" -- "$cur") )
+    fi
+}
+complete -F _gl_atx_completion gl-atx
+EOF
+            ;;
+        zsh)
+            cat <<'EOF'
+#compdef gl-atx
+_arguments \
+  '(-d --device)'{-d,--device}'[Serial device]:path:_files' \
+  '(-y --yes)'{-y,--yes}'[Skip confirmation]' \
+  '--json[Emit JSON]' \
+  '--plain[Emit key=value output]' \
+  '--timeout[Serial response timeout]:seconds:' \
+  '--wait-state[Wait for power state]:state:(off on sleep)' \
+  '--wait-timeout[Maximum wait time]:seconds:' \
+  '--dry-run[Do not send an action]' \
+  '(-q --quiet)'{-q,--quiet}'[Suppress informational output]' \
+  '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
+  '--version[Print version]' \
+  '(-h --help)'{-h,--help}'[Show help]' \
+  '1:command:(status serial power power-force reset doctor completion)'
+EOF
+            ;;
+        *)
+            fail "completion requires bash or zsh" "$EX_USAGE"
+            ;;
+    esac
+    exit "$EX_OK"
 fi
 
-if ! stty -F "$device" 115200 raw -echo -ixon -ixoff -hupcl 2>/dev/null; then
-    fail "could not configure $device; check that it is a serial device and you have permission"
+needs_serial=1
+if ((dry_run)) && [[ "$command_name" == power || "$command_name" == power-force || "$command_name" == reset ]]; then
+    needs_serial=0
 fi
 
-if ! { exec 3<> "$device"; } 2>/dev/null; then
-    fail "cannot open $device; check permissions (the device is owned by root:dialout)"
+if ((needs_serial)); then
+    if [[ ! -e "$device" ]]; then
+        fail "serial device not found: $device" "$EX_DEVICE"
+    fi
+fi
+
+if [[ "$command_name" != "completion" ]]; then
+    emit_verbose "device=$device timeout=${timeout}s"
+fi
+
+if ((needs_serial)); then
+    if ! stty -F "$device" 115200 raw -echo -ixon -ixoff -hupcl 2>/dev/null; then
+        fail "could not configure $device; check that it is a serial device and you have permission" "$EX_DEVICE"
+    fi
+
+    if ! { exec 3<> "$device"; } 2>/dev/null; then
+        fail "cannot open $device; check permissions (the device is owned by root:dialout)" "$EX_DEVICE"
+    fi
+fi
+
+lock_key="${device//[^a-zA-Z0-9]/_}"
+if ((needs_serial)); then
+    if command -v flock >/dev/null 2>&1; then
+        if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+            lock_dir="$XDG_RUNTIME_DIR/gl-atx"
+            if ! mkdir -m 700 -p "$lock_dir" 2>/dev/null ||
+               [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
+                fail "could not create a secure device lock" "$EX_GENERAL"
+            fi
+        else
+            lock_dir="/tmp/gl-atx-${UID}"
+            if ! mkdir -m 700 -p "$lock_dir" 2>/dev/null ||
+               [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
+                fail "could not create a secure device lock" "$EX_GENERAL"
+            fi
+        fi
+
+        lock_file="$lock_dir/$lock_key.lock"
+        if ! exec 9>"$lock_file"; then
+            fail "could not open device lock" "$EX_GENERAL"
+        fi
+        if ! flock -n 9; then
+            fail "another gl-atx command is active for $device" "$EX_GENERAL"
+        fi
+    else
+        lock_dir="${XDG_RUNTIME_DIR:-/tmp}/gl-atx-${UID}-${lock_key}"
+        if ! mkdir -m 700 "$lock_dir" 2>/dev/null; then
+            fail "another gl-atx command or stale lock is present for $device" "$EX_GENERAL"
+        fi
+        trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+    fi
 fi
 
 send_command() {
@@ -84,21 +275,28 @@ send_command() {
     local wants_payload="${2:-0}"
     local expected="RCV: ${request%% *}"
     local line=""
-    local got_ack=0
 
-    printf '%s\n' "$request" >&3 || fail "write to $device failed"
-    while IFS= read -r -t 2 -u 3 line; do
+    emit_verbose "sending: $request"
+    printf '%s\n' "$request" >&3 || fail "write to $device failed" "$EX_COMM"
+
+    while IFS= read -r -t "$timeout" -u 3 line; do
         line="${line%$'\r'}"
         if [[ "$line" == "$expected" ]]; then
-            got_ack=1
             break
         fi
+        emit_verbose "ignored response: $line"
+        line=""
     done
-    ((got_ack)) || fail "no response to $request from $device"
+
+    if [[ "$line" != "$expected" ]]; then
+        fail "no response to $request from $device" "$EX_TIMEOUT"
+    fi
 
     if ((wants_payload)); then
         line=""
-        IFS= read -r -t 2 -u 3 line || fail "timed out waiting for $request result"
+        if ! IFS= read -r -t "$timeout" -u 3 line; then
+            fail "timed out waiting for $request result" "$EX_TIMEOUT"
+        fi
         REPLY="${line%$'\r'}"
     fi
 }
@@ -107,42 +305,108 @@ confirm_action() {
     local description="$1"
     local answer
 
+    ((dry_run)) && return
     ((assume_yes)) && return
-    [[ -t 0 ]] || fail "$description requires confirmation; rerun with --yes"
+    [[ -t 0 ]] || fail "$description requires confirmation; rerun with --yes" "$EX_CANCELLED"
     read -r -p "$description? [y/N] " answer
     case "$answer" in
         y|Y|yes|YES) ;;
-        *) printf 'Cancelled.\n'; exit 1 ;;
+        *) printf 'Cancelled.\n'; exit "$EX_CANCELLED" ;;
     esac
 }
 
+get_power_state() {
+    send_command "GET_POWER_STATE" 1
+    case "$REPLY" in
+        0) POWER_STATE="off" ;;
+        1) POWER_STATE="on" ;;
+        2) POWER_STATE="sleep" ;;
+        *) fail "unexpected power-state response: $REPLY" "$EX_COMM" ;;
+    esac
+}
+
+wait_for_power_state() {
+    local deadline=$((SECONDS + wait_timeout))
+    while ((SECONDS <= deadline)); do
+        get_power_state
+        emit_verbose "power state=$POWER_STATE target=$wait_state"
+        [[ "$POWER_STATE" == "$wait_state" ]] && return "$EX_OK"
+        sleep 1
+    done
+    fail "timed out waiting for power state: $wait_state" "$EX_TIMEOUT"
+}
+
 case "$command_name" in
+    doctor)
+        get_power_state
+        send_command "GET_SN" 1
+        BOARD_SERIAL="$REPLY"
+        if [[ "$output_format" == json ]]; then
+            printf '{"device":"%s","power_state":"%s","board_serial":"%s","status":"ok"}\n' \
+                "$(json_escape "$device")" "$POWER_STATE" "$(json_escape "$BOARD_SERIAL")"
+        elif [[ "$output_format" == plain ]]; then
+            printf 'device=%s\npower_state=%s\nboard_serial=%s\nstatus=ok\n' \
+                "$device" "$POWER_STATE" "$BOARD_SERIAL"
+        else
+            printf 'Serial device: %s\nPower state: %s\nBoard serial: %s\nStatus: OK\n' \
+                "$device" "$POWER_STATE" "$BOARD_SERIAL"
+        fi
+        ;;
     status)
-        send_command "GET_POWER_STATE" 1
-        case "$REPLY" in
-            0) printf 'Power state: off\n' ;;
-            1) printf 'Power state: on\n' ;;
-            2) printf 'Power state: sleep\n' ;;
-            *) fail "unexpected power-state response: $REPLY" ;;
-        esac
+        get_power_state
+        if [[ "$output_format" == json ]]; then
+            printf '{"power_state":"%s","device":"%s"}\n' \
+                "$POWER_STATE" "$(json_escape "$device")"
+        elif [[ "$output_format" == plain ]]; then
+            printf 'power_state=%s\ndevice=%s\n' "$POWER_STATE" "$device"
+        elif ((quiet)); then
+            :
+        else
+            printf 'Power state: %s\n' "$POWER_STATE"
+        fi
         ;;
     serial)
         send_command "GET_SN" 1
-        printf 'Board serial: %s\n' "$REPLY"
+        if [[ "$output_format" == json ]]; then
+            printf '{"board_serial":"%s","device":"%s"}\n' \
+                "$(json_escape "$REPLY")" "$(json_escape "$device")"
+        elif [[ "$output_format" == plain ]]; then
+            printf 'board_serial=%s\ndevice=%s\n' "$REPLY" "$device"
+        elif ((quiet)); then
+            :
+        else
+            printf 'Board serial: %s\n' "$REPLY"
+        fi
         ;;
     power)
         confirm_action "Send a short power-button press"
-        send_command "POWER_SW"
-        printf 'Power-button press sent.\n'
+        if ((dry_run)); then
+            printf 'Dry run: would send a short power-button press to %s\n' "$device"
+        else
+            send_command "POWER_SW"
+            ((quiet)) || printf 'Power-button press sent.\n'
+            [[ -z "$wait_state" ]] || wait_for_power_state
+        fi
         ;;
     power-force)
         confirm_action "Send a ${force_duration} ms power-button press"
-        send_command "POWER_SW_FORCE $((10#$force_duration))"
-        printf 'Long power-button press sent (%s ms).\n' "$((10#$force_duration))"
+        if ((dry_run)); then
+            printf 'Dry run: would send a %s ms power-button press to %s\n' \
+                "$((10#$force_duration))" "$device"
+        else
+            send_command "POWER_SW_FORCE $((10#$force_duration))"
+            ((quiet)) || printf 'Long power-button press sent (%s ms).\n' "$((10#$force_duration))"
+            [[ -z "$wait_state" ]] || wait_for_power_state
+        fi
         ;;
     reset)
         confirm_action "Send a reset-button press"
-        send_command "POWER_RESET"
-        printf 'Reset-button press sent.\n'
+        if ((dry_run)); then
+            printf 'Dry run: would send a reset-button press to %s\n' "$device"
+        else
+            send_command "POWER_RESET"
+            ((quiet)) || printf 'Reset-button press sent.\n'
+            [[ -z "$wait_state" ]] || wait_for_power_state
+        fi
         ;;
 esac

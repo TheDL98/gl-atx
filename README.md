@@ -19,6 +19,10 @@ interactive confirmation prompts and automation-friendly `--yes` support.
 - Send a reset-button press
 - Configure the serial device through `--device` or `GLATX_DEVICE`
 - Prevent accidental actions with interactive confirmation prompts
+- Diagnose serial access and board communication
+- Produce JSON or plain-text output for automation
+- Wait for a target power state after an action
+- Preview actions with `--dry-run`
 
 ## Requirements
 
@@ -68,6 +72,11 @@ gl-atx [--device PATH] [--yes] status|serial|power|power-force MS|reset
 | `power` | Send a short power-button press |
 | `power-force MS` | Hold the power button for 1 to 60000 milliseconds |
 | `reset` | Send a reset-button press |
+| `doctor` | Check serial access and board communication |
+| `completion bash\|zsh` | Print shell completion configuration |
+
+Additional options include `--json`, `--plain`, `--timeout`, `--wait-state`,
+`--wait-timeout`, `--dry-run`, `--quiet`, `--verbose`, and `--version`.
 
 Power, long-power, and reset actions require confirmation unless `--yes` is
 passed.
@@ -89,6 +98,32 @@ gl-atx power-force 10000 --yes
 
 # Reset the target
 gl-atx reset --yes
+
+# Check serial access and board communication
+gl-atx doctor
+
+# Print machine-readable status
+gl-atx --json status
+
+# Reset and wait for the target to turn off
+gl-atx reset --yes --wait-state off --wait-timeout 30
+
+# Preview an action without contacting the board
+gl-atx --dry-run power-force 5000
+```
+
+## Shell completion
+
+Add Bash completion to the current shell:
+
+```sh
+source <(gl-atx completion bash)
+```
+
+For Zsh:
+
+```sh
+source <(gl-atx completion zsh)
 ```
 
 The device configuration, command protocol, and confirmation behavior are
