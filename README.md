@@ -18,6 +18,7 @@ board, and send power, reset, or bootloader commands.
 - Diagnose serial access and board communication
 - Produce JSON or plain-text output for automation
 - Wait for a target power state after an action
+- Monitor the target power state with continuous polling
 - Preview actions with `--dry-run`
 - Generate Bash and Zsh shell completions
 
@@ -65,6 +66,7 @@ gl-atx [OPTIONS] COMMAND [ARGS]
 | Command | Description |
 | --- | --- |
 | `status` | Read whether the target PC is off, on, or in sleep |
+| `status --watch` | Poll and print the target PC's power state every second |
 | `serial` | Read the board serial number |
 | `power` | Send a short power-button press |
 | `power-force MS` | Hold the power button for 1 to 60000 milliseconds |
@@ -83,6 +85,7 @@ Common options:
 - `--wait-state STATE`: Wait for `off`, `on`, or `sleep` after `power`,
   `power-force`, or `reset`.
 - `--wait-timeout SEC`: Set the maximum wait time (default: 30 seconds).
+- `--watch`: Poll `status` continuously once per second; stop with Ctrl-C.
 - `--dry-run`: Preview an action without contacting the board.
 - `--quiet`, `--verbose`: Control informational and diagnostic output.
 - `--version`, `--help`: Print the version or usage information.
@@ -96,6 +99,9 @@ These actions prompt for confirmation unless `--yes` is passed.
 ```sh
 # Read the target state
 gl-atx status
+
+# Monitor the target state
+gl-atx status --watch
 
 # Read the board serial number
 gl-atx serial

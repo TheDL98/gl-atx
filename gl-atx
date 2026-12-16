@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly VERSION="1.1.0"
+readonly VERSION="1.2.0"
 readonly EX_OK=0
 readonly EX_GENERAL=1
 readonly EX_USAGE=2
@@ -23,6 +23,7 @@ verbose=0
 wait_state=""
 wait_timeout=30
 wait_timeout_set=0
+watch=0
 
 usage() {
     cat <<'EOF'
@@ -49,6 +50,7 @@ Options:
                       Wait for off, on, or sleep after an action
       --wait-timeout SEC
                       Maximum wait time (default: 30)
+      --watch         Poll status continuously (once per second)
       --dry-run       Describe an action without sending it
   -q, --quiet         Suppress informational output
   -v, --verbose       Print diagnostic details
@@ -113,6 +115,10 @@ while (($#)); do
             wait_timeout_set=1
             shift 2
             ;;
+        --watch)
+            watch=1
+            shift
+            ;;
         --dry-run)
             dry_run=1
             shift
@@ -174,6 +180,10 @@ if ((wait_timeout_set)) && [[ -z "$wait_state" ]]; then
     fail "--wait-timeout requires --wait-state" "$EX_USAGE"
 fi
 
+if ((watch)) && [[ "$command_name" != status ]]; then
+    fail "--watch is only valid with status" "$EX_USAGE"
+fi
+
 if [[ -n "$wait_state" &&
       "$command_name" != power &&
       "$command_name" != power-force &&
@@ -213,7 +223,7 @@ _gl_atx_completion() {
     elif [[ "$prev" == completion ]]; then
         COMPREPLY=( $(compgen -W "bash zsh" -- "$cur") )
     else
-        COMPREPLY=( $(compgen -W "--device --yes --json --plain --timeout --wait-state --wait-timeout --dry-run --quiet --verbose --version --help" -- "$cur") )
+        COMPREPLY=( $(compgen -W "--device --yes --json --plain --timeout --wait-state --wait-timeout --watch --dry-run --quiet --verbose --version --help" -- "$cur") )
     fi
 }
 complete -F _gl_atx_completion gl-atx
@@ -230,6 +240,7 @@ _arguments \
   '--timeout[Serial response timeout]:seconds:' \
   '--wait-state[Wait for power state]:state:(off on sleep)' \
   '--wait-timeout[Maximum wait time]:seconds:' \
+  '--watch[Poll status continuously]' \
   '--dry-run[Do not send an action]' \
   '(-q --quiet)'{-q,--quiet}'[Suppress informational output]' \
   '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
@@ -366,6 +377,19 @@ get_power_state() {
     esac
 }
 
+print_power_state() {
+    if [[ "$output_format" == json ]]; then
+        printf '{"power_state":"%s","device":"%s"}\n' \
+            "$POWER_STATE" "$(json_escape "$device")"
+    elif [[ "$output_format" == plain ]]; then
+        printf 'power_state=%s\ndevice=%s\n' "$POWER_STATE" "$device"
+    elif ((quiet)); then
+        :
+    else
+        printf 'Power state: %s\n' "$POWER_STATE"
+    fi
+}
+
 wait_for_power_state() {
     local deadline=$((SECONDS + wait_timeout))
     while ((SECONDS <= deadline)); do
@@ -394,17 +418,12 @@ case "$command_name" in
         fi
         ;;
     status)
-        get_power_state
-        if [[ "$output_format" == json ]]; then
-            printf '{"power_state":"%s","device":"%s"}\n' \
-                "$POWER_STATE" "$(json_escape "$device")"
-        elif [[ "$output_format" == plain ]]; then
-            printf 'power_state=%s\ndevice=%s\n' "$POWER_STATE" "$device"
-        elif ((quiet)); then
-            :
-        else
-            printf 'Power state: %s\n' "$POWER_STATE"
-        fi
+        while :; do
+            get_power_state
+            print_power_state
+            ((watch)) || break
+            sleep 1
+        done
         ;;
     serial)
         send_command "GET_SN" 1

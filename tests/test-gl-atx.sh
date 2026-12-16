@@ -56,6 +56,10 @@ if "$tool" bootloader --wait-state off >/dev/null 2>&1; then
     fail "--wait-state was accepted for bootloader"
 fi
 
+if "$tool" power --watch >/dev/null 2>&1; then
+    fail "--watch was accepted for a command other than status"
+fi
+
 if "$tool" --device /definitely/not/a/device status >/dev/null 2>&1; then
     fail "missing serial device was accepted"
 fi
@@ -116,6 +120,52 @@ if ((EUID != 0)); then
         fail "fallback lock setup failed when XDG_RUNTIME_DIR belongs to another user"
 fi
 
+watch_dir="$(mktemp -d)"
+mkdir "$watch_dir/bin"
+printf '#!/bin/sh\nexit 0\n' > "$watch_dir/bin/stty"
+chmod +x "$watch_dir/bin/stty"
+watch_device="$watch_dir/device"
+printf '%016dRCV: GET_POWER_STATE\n1\n' 0 > "$watch_device"
+if output="$(
+    PATH="$watch_dir/bin:$PATH" XDG_RUNTIME_DIR="$watch_dir" \
+        "$tool" --device "$watch_device" --plain status
+)"; then
+    expected_plain="$(printf 'power_state=on\ndevice=%s' "$watch_device")"
+    [[ "$output" == "$expected_plain" ]] ||
+        fail "plain status output did not match the expected format"
+else
+    fail "plain status failed with a mock serial response"
+fi
+
+printf '%016dRCV: GET_POWER_STATE\n1\n' 0 > "$watch_device"
+if output="$(
+    PATH="$watch_dir/bin:$PATH" XDG_RUNTIME_DIR="$watch_dir" \
+        "$tool" --device "$watch_device" --json status
+)"; then
+    expected_json="{\"power_state\":\"on\",\"device\":\"$watch_device\"}"
+    [[ "$output" == "$expected_json" ]] ||
+        fail "JSON status output did not match the expected format"
+else
+    fail "JSON status failed with a mock serial response"
+fi
+
+printf '%016dRCV: GET_POWER_STATE\n1\n%016dRCV: GET_POWER_STATE\n0\n' \
+    0 0 > "$watch_device"
+watch_lock_key="${watch_device//[^a-zA-Z0-9]/_}"
+watch_lock_file="$watch_dir/gl-atx/$watch_lock_key.lock"
+if output="$(
+    PATH="$watch_dir/bin:$PATH" XDG_RUNTIME_DIR="$watch_dir" \
+        "$tool" --device "$watch_device" --json --watch --timeout 1 status 2>&1
+)"; then
+    fail "status --watch exited successfully after its mock responses ended"
+fi
+rm -f -- "$watch_lock_file" "$watch_device" "$watch_dir/bin/stty"
+rmdir "$watch_dir/bin" "$watch_dir/gl-atx" "$watch_dir"
+[[ "$output" == *'"power_state":"on"'* && "$output" == *'"power_state":"off"'* ]] ||
+    fail "status --watch did not print each polled state"
+[[ "$output" == *"no response to GET_POWER_STATE"* ]] ||
+    fail "status --watch did not report a serial response failure"
+
 if "$tool" completion >/dev/null 2>&1; then
     fail "completion without a shell name was accepted"
 fi
@@ -151,5 +201,14 @@ grep -q 'bootloader' < <("$tool" completion bash) ||
 
 grep -q 'bootloader' < <("$tool" completion zsh) ||
     fail "Zsh completion omitted bootloader"
+
+grep -q -- '--watch' < <("$tool" --help) ||
+    fail "--help omitted --watch"
+
+grep -q -- '--watch' < <("$tool" completion bash) ||
+    fail "Bash completion omitted --watch"
+
+grep -q -- '--watch' < <("$tool" completion zsh) ||
+    fail "Zsh completion omitted --watch"
 
 printf 'ok - gl-atx tests passed\n'
