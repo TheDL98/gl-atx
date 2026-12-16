@@ -40,7 +40,7 @@ Options:
   -y, --yes           Skip confirmation for power and reset actions
       --json          Emit machine-readable JSON
       --plain         Emit stable key=value output
-      --timeout SEC   Serial response timeout (default: 2)
+      --timeout SEC   Serial response timeout in whole seconds (default: 2)
       --wait-state STATE
                       Wait for off, on, or sleep after an action
       --wait-timeout SEC
@@ -146,13 +146,14 @@ while (($#)); do
             shift 2
             ;;
         *)
+            [[ "$command_name" != "completion" ]] || fail "completion requires bash or zsh" "$EX_USAGE"
             fail "unknown argument: $1" "$EX_USAGE"
             ;;
     esac
 done
 
-[[ "$timeout" =~ ^[0-9]+([.][0-9]+)?$ ]] || fail "--timeout must be a positive number" "$EX_USAGE"
-[[ "$wait_timeout" =~ ^[0-9]+$ ]] || fail "--wait-timeout must be a positive integer" "$EX_USAGE"
+[[ "$timeout" =~ ^[1-9][0-9]*$ ]] || fail "--timeout must be a positive integer number of seconds" "$EX_USAGE"
+[[ "$wait_timeout" =~ ^[1-9][0-9]*$ ]] || fail "--wait-timeout must be a positive integer" "$EX_USAGE"
 [[ -z "$wait_state" || "$wait_state" == off || "$wait_state" == on || "$wait_state" == sleep ]] ||
     fail "--wait-state must be off, on, or sleep" "$EX_USAGE"
 
@@ -242,13 +243,15 @@ if ((needs_serial)); then
     if command -v flock >/dev/null 2>&1; then
         if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
             lock_dir="$XDG_RUNTIME_DIR/gl-atx"
-            if ! mkdir -m 700 -p "$lock_dir" 2>/dev/null ||
+            if ! (umask 077 && mkdir -p "$lock_dir") 2>/dev/null ||
+               chmod 700 "$lock_dir" 2>/dev/null ||
                [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
                 fail "could not create a secure device lock" "$EX_GENERAL"
             fi
         else
             lock_dir="/tmp/gl-atx-${UID}"
-            if ! mkdir -m 700 -p "$lock_dir" 2>/dev/null ||
+            if ! (umask 077 && mkdir -p "$lock_dir") 2>/dev/null ||
+               chmod 700 "$lock_dir" 2>/dev/null ||
                [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
                 fail "could not create a secure device lock" "$EX_GENERAL"
             fi

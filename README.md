@@ -77,6 +77,7 @@ gl-atx [--device PATH] [--yes] status|serial|power|power-force MS|reset
 
 Additional options include `--json`, `--plain`, `--timeout`, `--wait-state`,
 `--wait-timeout`, `--dry-run`, `--quiet`, `--verbose`, and `--version`.
+Both `--timeout` and `--wait-timeout` take a positive whole number of seconds.
 
 Power, long-power, and reset actions require confirmation unless `--yes` is
 passed.

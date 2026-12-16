@@ -48,4 +48,28 @@ if "$tool" --device /definitely/not/a/device status >/dev/null 2>&1; then
     fail "missing serial device was accepted"
 fi
 
+if "$tool" --timeout 0 status >/dev/null 2>&1; then
+    fail "--timeout accepted zero seconds"
+fi
+
+if "$tool" --timeout 2.5 status >/dev/null 2>&1; then
+    fail "--timeout accepted a fractional value"
+fi
+
+if "$tool" --wait-timeout 0 status >/dev/null 2>&1; then
+    fail "--wait-timeout accepted zero seconds"
+fi
+
+if "$tool" status status >/dev/null 2>&1; then
+    fail "multiple commands were accepted"
+fi
+
+if "$tool" completion >/dev/null 2>&1; then
+    fail "completion without a shell name was accepted"
+fi
+
+if "$tool" completion fish >/dev/null 2>&1; then
+    fail "completion accepted an unsupported shell"
+fi
+
 printf 'ok - gl-atx tests passed\n'
