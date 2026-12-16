@@ -2,14 +2,9 @@
 
 **Command-line control for GL.iNet GL-ATXPC boards.**
 
-The GL-ATXPC board is designed for use with GL.iNet KVM devices. `gl-atx`
-makes that board usable from any Linux device or computer that can access
-its serial interface.
-
-Check the target computer's power state, identify the board, press or hold
-the power button, and reset the machine from a single scriptable command.
-Whether the serial connection is local or reached over SSH, `gl-atx` provides
-interactive confirmation prompts and automation-friendly `--yes` support.
+`gl-atx` runs on Linux hosts connected to a GL-ATXPC board over serial. Use
+it locally or over SSH to check the target PC's power state, identify the
+board, and send power, reset, or bootloader commands.
 
 ## Features
 
@@ -17,12 +12,14 @@ interactive confirmation prompts and automation-friendly `--yes` support.
 - Read the GL-ATXPC board serial number
 - Send short and long power-button presses
 - Send a reset-button press
+- Reboot the board into its firmware bootloader
 - Configure the serial device through `--device` or `GLATX_DEVICE`
 - Prevent accidental actions with interactive confirmation prompts
 - Diagnose serial access and board communication
 - Produce JSON or plain-text output for automation
 - Wait for a target power state after an action
 - Preview actions with `--dry-run`
+- Generate Bash and Zsh shell completions
 
 ## Requirements
 
@@ -59,10 +56,10 @@ gl-atx --device /dev/ttyUSB0 status
 GLATX_DEVICE=/dev/ttyUSB0 gl-atx status
 ```
 
-## Usage
+## Commands and options
 
 ```text
-gl-atx [--device PATH] [--yes] status|serial|power|power-force MS|reset
+gl-atx [OPTIONS] COMMAND [ARGS]
 ```
 
 | Command | Description |
@@ -73,14 +70,26 @@ gl-atx [--device PATH] [--yes] status|serial|power|power-force MS|reset
 | `power-force MS` | Hold the power button for 1 to 60000 milliseconds |
 | `reset` | Send a reset-button press |
 | `doctor` | Check serial access and board communication |
+| `bootloader` | Reboot the board into its firmware bootloader (disruptive) |
 | `completion bash\|zsh` | Print shell completion configuration |
 
-Additional options include `--json`, `--plain`, `--timeout`, `--wait-state`,
-`--wait-timeout`, `--dry-run`, `--quiet`, `--verbose`, and `--version`.
-Both `--timeout` and `--wait-timeout` take a positive whole number of seconds.
+Common options:
 
-Power, long-power, and reset actions require confirmation unless `--yes` is
-passed.
+- `--device PATH`: Select the serial device. Defaults to `GLATX_DEVICE` or
+  `/dev/ttyACM0`.
+- `--yes`: Skip the confirmation prompt for actions.
+- `--json`, `--plain`: Select machine-readable output.
+- `--timeout SEC`: Set the serial response timeout (default: 2 seconds).
+- `--wait-state STATE`: Wait for `off`, `on`, or `sleep` after `power`,
+  `power-force`, or `reset`.
+- `--wait-timeout SEC`: Set the maximum wait time (default: 30 seconds).
+- `--dry-run`: Preview an action without contacting the board.
+- `--quiet`, `--verbose`: Control informational and diagnostic output.
+- `--version`, `--help`: Print the version or usage information.
+
+Timeouts must be positive whole numbers of seconds. `--wait-timeout` requires
+`--wait-state`, which is only valid with `power`, `power-force`, and `reset`.
+These actions prompt for confirmation unless `--yes` is passed.
 
 ## Examples
 
@@ -111,7 +120,16 @@ gl-atx reset --yes --wait-state off --wait-timeout 30
 
 # Preview an action without contacting the board
 gl-atx --dry-run power-force 5000
+
+# Reboot the board into its firmware bootloader
+GLATX_I_KNOW=yes gl-atx bootloader
 ```
+
+The `bootloader` command sends `UPDATE`, rebooting the board's microcontroller
+into its firmware bootloader and ending the serial session. It does not send a
+power or reset command to the target PC. Every real invocation requires
+`GLATX_I_KNOW=yes`; the normal confirmation prompt also appears unless
+`--yes` is passed.
 
 ## Shell completion
 

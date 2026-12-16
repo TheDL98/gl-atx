@@ -14,6 +14,7 @@ device="${GLATX_DEVICE:-/dev/ttyACM0}"
 command_name=""
 assume_yes=0
 force_duration=""
+completion_shell=""
 output_format="human"
 timeout=2
 dry_run=0
@@ -21,6 +22,7 @@ quiet=0
 verbose=0
 wait_state=""
 wait_timeout=30
+wait_timeout_set=0
 
 usage() {
     cat <<'EOF'
@@ -33,11 +35,13 @@ Commands:
   power-force MS      Send a long power-button press (1-60000 ms)
   reset               Send a reset-button press
   doctor              Check serial access and board communication
+  bootloader          Reboot the board into its firmware bootloader
+                      (disruptive; requires GLATX_I_KNOW)
   completion bash|zsh Print shell completion configuration
 
 Options:
   -d, --device PATH   Serial device (default: GLATX_DEVICE or /dev/ttyACM0)
-  -y, --yes           Skip confirmation for power and reset actions
+  -y, --yes           Skip confirmation prompts for actions
       --json          Emit machine-readable JSON
       --plain         Emit stable key=value output
       --timeout SEC   Serial response timeout in whole seconds (default: 2)
@@ -106,6 +110,7 @@ while (($#)); do
         --wait-timeout)
             (($# >= 2)) || fail "--wait-timeout requires seconds" "$EX_USAGE"
             wait_timeout="$2"
+            wait_timeout_set=1
             shift 2
             ;;
         --dry-run)
@@ -128,6 +133,11 @@ while (($#)); do
             usage
             exit "$EX_OK"
             ;;
+        bootloader)
+            [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
+            command_name="$1"
+            shift
+            ;;
         status|serial|power|reset|doctor|completion)
             [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
             command_name="$1"
@@ -135,7 +145,8 @@ while (($#)); do
             ;;
         bash|zsh)
             [[ "$command_name" == "completion" ]] || fail "bash or zsh is only valid after completion" "$EX_USAGE"
-            force_duration="$1"
+            [[ -z "$completion_shell" ]] || fail "completion accepts one shell" "$EX_USAGE"
+            completion_shell="$1"
             shift
             ;;
         power-force)
@@ -159,6 +170,17 @@ done
 
 [[ -n "$command_name" ]] || { usage >&2; exit "$EX_USAGE"; }
 
+if ((wait_timeout_set)) && [[ -z "$wait_state" ]]; then
+    fail "--wait-timeout requires --wait-state" "$EX_USAGE"
+fi
+
+if [[ -n "$wait_state" &&
+      "$command_name" != power &&
+      "$command_name" != power-force &&
+      "$command_name" != reset ]]; then
+    fail "--wait-state is only valid with power, power-force, or reset" "$EX_USAGE"
+fi
+
 if [[ "$command_name" == "power-force" ]]; then
     [[ "$force_duration" =~ ^[0-9]{1,5}$ ]] ||
         fail "power-force duration must be an integer from 1 to 60000 milliseconds" "$EX_USAGE"
@@ -166,8 +188,18 @@ if [[ "$command_name" == "power-force" ]]; then
         fail "power-force duration must be an integer from 1 to 60000 milliseconds" "$EX_USAGE"
 fi
 
+if [[ "$command_name" == "bootloader" ]]; then
+    [[ -z "$force_duration" ]] || fail "bootloader does not take arguments" "$EX_USAGE"
+    if ((dry_run)); then
+        emit_verbose "dry run: bootloader command would reboot the board into its bootloader"
+    else
+        [[ "${GLATX_I_KNOW:-}" == "yes" ]] ||
+            fail "bootloader reboots the board into its firmware bootloader; rerun with GLATX_I_KNOW=yes to confirm" "$EX_USAGE"
+    fi
+fi
+
 if [[ "$command_name" == "completion" ]]; then
-    case "${force_duration:-}" in
+    case "$completion_shell" in
         bash)
             cat <<'EOF'
 _gl_atx_completion() {
@@ -175,7 +207,7 @@ _gl_atx_completion() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=( $(compgen -W "status serial power power-force reset doctor completion" -- "$cur") )
+        COMPREPLY=( $(compgen -W "status serial power power-force reset doctor bootloader completion" -- "$cur") )
     elif [[ "$prev" == "--device" || "$prev" == "-d" ]]; then
         COMPREPLY=( $(compgen -f -- "$cur") )
     elif [[ "$prev" == completion ]]; then
@@ -203,7 +235,7 @@ _arguments \
   '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
   '--version[Print version]' \
   '(-h --help)'{-h,--help}'[Show help]' \
-  '1:command:(status serial power power-force reset doctor completion)'
+  '1:command:(status serial power power-force reset doctor bootloader completion)'
 EOF
             ;;
         *)
@@ -214,7 +246,9 @@ EOF
 fi
 
 needs_serial=1
-if ((dry_run)) && [[ "$command_name" == power || "$command_name" == power-force || "$command_name" == reset ]]; then
+if ((dry_run)) &&
+   [[ "$command_name" == power || "$command_name" == power-force || \
+      "$command_name" == reset || "$command_name" == bootloader ]]; then
     needs_serial=0
 fi
 
@@ -240,21 +274,25 @@ fi
 
 lock_key="${device//[^a-zA-Z0-9]/_}"
 if ((needs_serial)); then
+    lock_root="/tmp"
+    use_runtime_dir=0
+    if [[ -n "${XDG_RUNTIME_DIR:-}" &&
+          -d "$XDG_RUNTIME_DIR" &&
+          -O "$XDG_RUNTIME_DIR" ]]; then
+        lock_root="$XDG_RUNTIME_DIR"
+        use_runtime_dir=1
+    fi
+
     if command -v flock >/dev/null 2>&1; then
-        if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-            lock_dir="$XDG_RUNTIME_DIR/gl-atx"
-            if ! (umask 077 && mkdir -p "$lock_dir") 2>/dev/null ||
-               chmod 700 "$lock_dir" 2>/dev/null ||
-               [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
-                fail "could not create a secure device lock" "$EX_GENERAL"
-            fi
+        if ((use_runtime_dir)); then
+            lock_dir="$lock_root/gl-atx"
         else
-            lock_dir="/tmp/gl-atx-${UID}"
-            if ! (umask 077 && mkdir -p "$lock_dir") 2>/dev/null ||
-               chmod 700 "$lock_dir" 2>/dev/null ||
-               [[ ! -d "$lock_dir" || ! -O "$lock_dir" ]]; then
-                fail "could not create a secure device lock" "$EX_GENERAL"
-            fi
+            lock_dir="$lock_root/gl-atx-${UID}"
+        fi
+        if ! (umask 077 && mkdir -p "$lock_dir") 2>/dev/null ||
+           [[ ! -d "$lock_dir" || -L "$lock_dir" || ! -O "$lock_dir" ]] ||
+           ! chmod 700 "$lock_dir" 2>/dev/null; then
+            fail "could not create a secure device lock" "$EX_GENERAL"
         fi
 
         lock_file="$lock_dir/$lock_key.lock"
@@ -265,7 +303,7 @@ if ((needs_serial)); then
             fail "another gl-atx command is active for $device" "$EX_GENERAL"
         fi
     else
-        lock_dir="${XDG_RUNTIME_DIR:-/tmp}/gl-atx-${UID}-${lock_key}"
+        lock_dir="$lock_root/gl-atx-${UID}-${lock_key}"
         if ! mkdir -m 700 "$lock_dir" 2>/dev/null; then
             fail "another gl-atx command or stale lock is present for $device" "$EX_GENERAL"
         fi
@@ -410,6 +448,15 @@ case "$command_name" in
             send_command "POWER_RESET"
             ((quiet)) || printf 'Reset-button press sent.\n'
             [[ -z "$wait_state" ]] || wait_for_power_state
+        fi
+        ;;
+    bootloader)
+        confirm_action "Reboot the board into its firmware bootloader"
+        if ((dry_run)); then
+            printf 'Dry run: would reboot the board into its firmware bootloader via %s\n' "$device"
+        else
+            send_command "UPDATE"
+            printf 'Board acknowledged UPDATE; it should now be in bootloader mode.\n' >&2
         fi
         ;;
 esac
