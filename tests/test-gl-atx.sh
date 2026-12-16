@@ -23,6 +23,12 @@ grep -q 'complete -F _gl_atx_completion gl-atx' < <("$tool" completion bash) ||
 grep -q '#compdef gl-atx' < <("$tool" completion zsh) ||
     fail "Zsh completion was not generated"
 
+grep -q '^_gl_atx() {' < <("$tool" completion zsh) ||
+    fail "Zsh completion function was not generated"
+
+grep -q '^compdef _gl_atx gl-atx$' < <("$tool" completion zsh) ||
+    fail "Zsh completion was not registered"
+
 "$tool" --dry-run power >/dev/null ||
     fail "power dry run should succeed without a device"
 

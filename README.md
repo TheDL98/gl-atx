@@ -141,7 +141,7 @@ Add Bash completion to the current shell:
 source <(gl-atx completion bash)
 ```
 
-For Zsh:
+For Zsh, after initializing completion with `compinit`:
 
 ```sh
 source <(gl-atx completion zsh)

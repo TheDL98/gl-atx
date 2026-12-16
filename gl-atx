@@ -232,21 +232,24 @@ EOF
         zsh)
             cat <<'EOF'
 #compdef gl-atx
-_arguments \
-  '(-d --device)'{-d,--device}'[Serial device]:path:_files' \
-  '(-y --yes)'{-y,--yes}'[Skip confirmation]' \
-  '--json[Emit JSON]' \
-  '--plain[Emit key=value output]' \
-  '--timeout[Serial response timeout]:seconds:' \
-  '--wait-state[Wait for power state]:state:(off on sleep)' \
-  '--wait-timeout[Maximum wait time]:seconds:' \
-  '--watch[Poll status continuously]' \
-  '--dry-run[Do not send an action]' \
-  '(-q --quiet)'{-q,--quiet}'[Suppress informational output]' \
-  '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
-  '--version[Print version]' \
-  '(-h --help)'{-h,--help}'[Show help]' \
-  '1:command:(status serial power power-force reset doctor bootloader completion)'
+_gl_atx() {
+    _arguments \
+      '(-d --device)'{-d,--device}'[Serial device]:path:_files' \
+      '(-y --yes)'{-y,--yes}'[Skip confirmation]' \
+      '--json[Emit JSON]' \
+      '--plain[Emit key=value output]' \
+      '--timeout[Serial response timeout]:seconds:' \
+      '--wait-state[Wait for power state]:state:(off on sleep)' \
+      '--wait-timeout[Maximum wait time]:seconds:' \
+      '--watch[Poll status continuously]' \
+      '--dry-run[Do not send an action]' \
+      '(-q --quiet)'{-q,--quiet}'[Suppress informational output]' \
+      '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
+      '--version[Print version]' \
+      '(-h --help)'{-h,--help}'[Show help]' \
+      '1:command:(status serial power power-force reset doctor bootloader completion)'
+}
+compdef _gl_atx gl-atx
 EOF
             ;;
         *)
