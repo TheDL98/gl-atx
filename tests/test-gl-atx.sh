@@ -48,6 +48,14 @@ if "$tool" status --wait-state off >/dev/null 2>&1; then
     fail "--wait-state was accepted for a command that does not wait"
 fi
 
+if "$tool" serial --wait-state off >/dev/null 2>&1; then
+    fail "--wait-state was accepted for serial"
+fi
+
+if "$tool" doctor --wait-state off >/dev/null 2>&1; then
+    fail "--wait-state was accepted for doctor"
+fi
+
 if "$tool" status --wait-timeout 10 >/dev/null 2>&1; then
     fail "--wait-timeout was accepted without --wait-state"
 fi
