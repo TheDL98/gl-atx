@@ -62,6 +62,9 @@ gl-atx [OPTIONS] COMMAND [ARGS]
 | `serial` | Read the board serial number |
 | `power` | Send a short power-button press |
 | `power-force MS` | Hold the power button for 1 to 60000 milliseconds |
+| `power-on` | Turn on the target if off or asleep; wait for `on` |
+| `power-off` | Turn off the target if on; wait for `off` |
+| `power-off-hard` | Force off an on or asleep target with a 5-second hold |
 | `reset` | Send a reset-button press |
 | `doctor` | Check serial access and board communication |
 | `bootloader` | Reboot the board into its firmware bootloader |
@@ -77,19 +80,22 @@ gl-atx [OPTIONS] COMMAND [ARGS]
 - `--timeout SEC`: Serial response timeout (default: 2 seconds).
 - `--wait-state STATE`: After `power`, `power-force`, or `reset`, wait for
   `off`, `on`, or `sleep`.
-- `--wait-timeout SEC`: Maximum wait time (default: 30 seconds); requires
-  `--wait-state`.
+- `--wait-timeout SEC`: Maximum wait time (default: 30 seconds). Smart power
+  commands use it directly; standard actions require `--wait-state`.
 - `--watch`: With `status`, poll and print the state every second. Stop with
   Ctrl-C; `--quiet` suppresses human-readable output.
 - `--dry-run`: Preview an action without sending it.
-- `-q, --quiet`: Suppress human-readable `status` and `serial` results and
-  power-action success messages.
+- `-q, --quiet`: Suppress human-readable informational and success messages.
 - `-v, --verbose`: Print diagnostic details.
 - `--version`, `-h, --help`: Print the version or usage information.
 
 Timeout values must be positive whole numbers of seconds. `--wait-state` is
 only valid with `power`, `power-force`, and `reset`. These actions require
 confirmation unless `--yes` is passed.
+
+Smart power commands check the state first: `power-on` presses for off or sleep
+and waits for `on`, `power-off` presses only for on and waits for `off`, and
+`power-off-hard` uses a 5-second press for on or sleep and waits for `off`.
 
 ## Examples
 
@@ -108,6 +114,15 @@ gl-atx power
 
 # Send a 10-second power-button press without prompting
 gl-atx power-force 10000 --yes
+
+# Ensure the target is on
+gl-atx power-on --yes
+
+# Ensure the target is off
+gl-atx power-off --yes
+
+# Force the target off
+gl-atx power-off-hard --yes
 
 # Reset the target
 gl-atx reset --yes

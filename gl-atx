@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly VERSION="1.2.0"
+readonly VERSION="1.3.0"
 readonly EX_OK=0
 readonly EX_GENERAL=1
 readonly EX_USAGE=2
@@ -34,6 +34,9 @@ Commands:
   serial              Read the board serial number
   power               Send a short power-button press
   power-force MS      Send a long power-button press (1-60000 ms)
+  power-on            Turn on the target if it is off or asleep
+  power-off           Turn off the target if it is on
+  power-off-hard      Force off if on or asleep with a 5-second hold
   reset               Send a reset-button press
   doctor              Check serial access and board communication
   bootloader          Reboot the board into its firmware bootloader
@@ -50,6 +53,7 @@ Options:
                       Wait for off, on, or sleep after an action
       --wait-timeout SEC
                       Maximum wait time (default: 30)
+                      Used directly by smart power commands
       --watch         Poll status continuously (once per second)
       --dry-run       Describe an action without sending it
   -q, --quiet         Suppress informational output
@@ -144,6 +148,11 @@ while (($#)); do
             command_name="$1"
             shift
             ;;
+        power-on|power-off|power-off-hard)
+            [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
+            command_name="$1"
+            shift
+            ;;
         status|serial|power|reset|doctor|completion)
             [[ -z "$command_name" ]] || fail "choose one command" "$EX_USAGE"
             command_name="$1"
@@ -176,7 +185,11 @@ done
 
 [[ -n "$command_name" ]] || { usage >&2; exit "$EX_USAGE"; }
 
-if ((wait_timeout_set)) && [[ -z "$wait_state" ]]; then
+if ((wait_timeout_set)) &&
+   [[ -z "$wait_state" &&
+      "$command_name" != power-on &&
+      "$command_name" != power-off &&
+      "$command_name" != power-off-hard ]]; then
     fail "--wait-timeout requires --wait-state" "$EX_USAGE"
 fi
 
@@ -188,6 +201,11 @@ if [[ -n "$wait_state" &&
       "$command_name" != power &&
       "$command_name" != power-force &&
       "$command_name" != reset ]]; then
+    if [[ "$command_name" == power-on ||
+          "$command_name" == power-off ||
+          "$command_name" == power-off-hard ]]; then
+        fail "--wait-state is built in for smart power commands" "$EX_USAGE"
+    fi
     fail "--wait-state is only valid with power, power-force, or reset" "$EX_USAGE"
 fi
 
@@ -217,7 +235,7 @@ _gl_atx_completion() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=( $(compgen -W "status serial power power-force reset doctor bootloader completion" -- "$cur") )
+        COMPREPLY=( $(compgen -W "status serial power power-force power-on power-off power-off-hard reset doctor bootloader completion" -- "$cur") )
     elif [[ "$prev" == "--device" || "$prev" == "-d" ]]; then
         COMPREPLY=( $(compgen -f -- "$cur") )
     elif [[ "$prev" == completion ]]; then
@@ -247,7 +265,7 @@ _gl_atx() {
       '(-v --verbose)'{-v,--verbose}'[Print diagnostics]' \
       '--version[Print version]' \
       '(-h --help)'{-h,--help}'[Show help]' \
-      '1:command:(status serial power power-force reset doctor bootloader completion)'
+      '1:command:(status serial power power-force power-on power-off power-off-hard reset doctor bootloader completion)'
 }
 compdef _gl_atx gl-atx
 EOF
@@ -262,7 +280,9 @@ fi
 needs_serial=1
 if ((dry_run)) &&
    [[ "$command_name" == power || "$command_name" == power-force || \
-      "$command_name" == reset || "$command_name" == bootloader ]]; then
+      "$command_name" == power-on || "$command_name" == power-off || \
+      "$command_name" == power-off-hard || "$command_name" == reset || \
+      "$command_name" == bootloader ]]; then
     needs_serial=0
 fi
 
@@ -328,7 +348,8 @@ fi
 send_command() {
     local request="$1"
     local wants_payload="${2:-0}"
-    local expected="RCV: ${request%% *}"
+    local prefix="RCV: ${request%% *}"
+    local exact="RCV: $request"
     local line=""
 
     emit_verbose "sending: $request"
@@ -336,14 +357,14 @@ send_command() {
 
     while IFS= read -r -t "$timeout" -u 3 line; do
         line="${line%$'\r'}"
-        if [[ "$line" == "$expected" ]]; then
+        if [[ "$line" == "$exact" || "$line" == "$prefix" ]]; then
             break
         fi
         emit_verbose "ignored response: $line"
         line=""
     done
 
-    if [[ "$line" != "$expected" ]]; then
+    if [[ "$line" != "$exact" && "$line" != "$prefix" ]]; then
         fail "no response to $request from $device" "$EX_TIMEOUT"
     fi
 
@@ -404,6 +425,18 @@ wait_for_power_state() {
     fail "timed out waiting for power state: $wait_state" "$EX_TIMEOUT"
 }
 
+run_smart_power_press() {
+    local target="$1"
+    local description="$2"
+    local request="$3"
+
+    confirm_action "$description"
+    send_command "$request"
+    ((quiet)) || printf 'Power-button press sent.\n'
+    wait_state="$target"
+    wait_for_power_state
+}
+
 case "$command_name" in
     doctor)
         get_power_state
@@ -460,6 +493,50 @@ case "$command_name" in
             send_command "POWER_SW_FORCE $((10#$force_duration))"
             ((quiet)) || printf 'Long power-button press sent (%s ms).\n' "$((10#$force_duration))"
             [[ -z "$wait_state" ]] || wait_for_power_state
+        fi
+        ;;
+    power-on)
+        if ((dry_run)); then
+            printf 'Dry run: would turn on the target if it is off or asleep via %s\n' "$device"
+        else
+            get_power_state
+            if [[ "$POWER_STATE" == on ]]; then
+                ((quiet)) || printf 'Target is already on.\n'
+            elif [[ "$POWER_STATE" == off || "$POWER_STATE" == sleep ]]; then
+                run_smart_power_press on "Turn on the target" "POWER_SW"
+            else
+                fail "unexpected power-state response: $POWER_STATE" "$EX_COMM"
+            fi
+        fi
+        ;;
+    power-off)
+        if ((dry_run)); then
+            printf 'Dry run: would turn off the target if it is on via %s\n' "$device"
+        else
+            get_power_state
+            if [[ "$POWER_STATE" == off ]]; then
+                ((quiet)) || printf 'Target is already off.\n'
+            elif [[ "$POWER_STATE" == sleep ]]; then
+                fail "target is in sleep; use power-off-hard to force it off" "$EX_CANCELLED"
+            elif [[ "$POWER_STATE" == on ]]; then
+                run_smart_power_press off "Turn off the target" "POWER_SW"
+            else
+                fail "unexpected power-state response: $POWER_STATE" "$EX_COMM"
+            fi
+        fi
+        ;;
+    power-off-hard)
+        if ((dry_run)); then
+            printf 'Dry run: would force off the target with a 5000 ms press via %s\n' "$device"
+        else
+            get_power_state
+            if [[ "$POWER_STATE" == off ]]; then
+                ((quiet)) || printf 'Target is already off.\n'
+            elif [[ "$POWER_STATE" == on || "$POWER_STATE" == sleep ]]; then
+                run_smart_power_press off "Force off the target" "POWER_SW_FORCE 5000"
+            else
+                fail "unexpected power-state response: $POWER_STATE" "$EX_COMM"
+            fi
         fi
         ;;
     reset)

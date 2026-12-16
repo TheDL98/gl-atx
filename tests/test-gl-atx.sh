@@ -38,6 +38,15 @@ grep -q '^compdef _gl_atx gl-atx$' < <("$tool" completion zsh) ||
 "$tool" --dry-run reset >/dev/null ||
     fail "reset dry run should succeed"
 
+"$tool" --dry-run power-on >/dev/null ||
+    fail "power-on dry run should succeed"
+
+"$tool" --dry-run power-off >/dev/null ||
+    fail "power-off dry run should succeed"
+
+"$tool" --dry-run power-off-hard >/dev/null ||
+    fail "power-off-hard dry run should succeed"
+
 if "$tool" power-force 0 >/dev/null 2>&1; then
     fail "power-force accepted zero milliseconds"
 fi
@@ -72,6 +81,10 @@ fi
 
 if "$tool" power --watch >/dev/null 2>&1; then
     fail "--watch was accepted for a command other than status"
+fi
+
+if "$tool" power-on --wait-state on >/dev/null 2>&1; then
+    fail "--wait-state was accepted for power-on"
 fi
 
 if "$tool" --device /definitely/not/a/device status >/dev/null 2>&1; then
@@ -180,6 +193,66 @@ rmdir "$watch_dir/bin" "$watch_dir/gl-atx" "$watch_dir"
 [[ "$output" == *"no response to GET_POWER_STATE"* ]] ||
     fail "status --watch did not report a serial response failure"
 
+smart_dir="$(mktemp -d)"
+mkdir "$smart_dir/bin"
+printf '#!/bin/sh\nexit 0\n' > "$smart_dir/bin/stty"
+chmod +x "$smart_dir/bin/stty"
+mkfifo "$smart_dir/serial"
+smart_device="$smart_dir/serial"
+(
+    sleep 0.2
+    printf 'RCV: GET_POWER_STATE\r\n0\r\nRCV: POWER_SW\r\nRCV: GET_POWER_STATE\r\n1\r\n' > "$smart_device"
+) &
+smart_responder=$!
+if smart_output="$(
+    PATH="$smart_dir/bin:$PATH" timeout 5 \
+        "$tool" --yes --verbose --timeout 2 --wait-timeout 2 \
+        --device "$smart_device" power-on 2>&1
+)"; then
+    :
+else
+    smart_status=$?
+fi
+wait "$smart_responder"
+smart_lock_key="${smart_device//[^a-zA-Z0-9]/_}"
+smart_lock_file="/tmp/gl-atx-${EUID}/${smart_lock_key}.lock"
+rm -f -- "$smart_lock_file" "$smart_device" "$smart_dir/bin/stty"
+rmdir "$smart_dir/bin" "$smart_dir"
+[[ "${smart_status:-0}" == 0 ]] ||
+    fail "power-on mock protocol failed"
+[[ "$smart_output" == *"sending: POWER_SW"* ]] ||
+    fail "power-on did not send a short power press"
+
+hard_dir="$(mktemp -d)"
+mkdir "$hard_dir/bin"
+printf '#!/bin/sh\nexit 0\n' > "$hard_dir/bin/stty"
+chmod +x "$hard_dir/bin/stty"
+mkfifo "$hard_dir/serial"
+hard_device="$hard_dir/serial"
+(
+    sleep 0.2
+    printf 'RCV: GET_POWER_STATE\r\n1\r\nRCV: POWER_SW_FORCE 5000\r\nRCV: GET_POWER_STATE\r\n0\r\n' > "$hard_device"
+) &
+hard_responder=$!
+if hard_output="$(
+    PATH="$hard_dir/bin:$PATH" timeout 5 \
+        "$tool" --yes --verbose --timeout 2 --wait-timeout 2 \
+        --device "$hard_device" power-off-hard 2>&1
+)"; then
+    :
+else
+    hard_status=$?
+fi
+wait "$hard_responder"
+hard_lock_key="${hard_device//[^a-zA-Z0-9]/_}"
+hard_lock_file="/tmp/gl-atx-${EUID}/${hard_lock_key}.lock"
+rm -f -- "$hard_lock_file" "$hard_device" "$hard_dir/bin/stty"
+rmdir "$hard_dir/bin" "$hard_dir"
+[[ "${hard_status:-0}" == 0 ]] ||
+    fail "power-off-hard mock protocol failed from on state"
+[[ "$hard_output" == *"sending: POWER_SW_FORCE 5000"* ]] ||
+    fail "power-off-hard did not send a 5000 ms press from on state"
+
 if "$tool" completion >/dev/null 2>&1; then
     fail "completion without a shell name was accepted"
 fi
@@ -224,5 +297,14 @@ grep -q -- '--watch' < <("$tool" completion bash) ||
 
 grep -q -- '--watch' < <("$tool" completion zsh) ||
     fail "Zsh completion omitted --watch"
+
+grep -q 'power-on' < <("$tool" --help) ||
+    fail "--help omitted power-on"
+
+grep -q 'power-off-hard' < <("$tool" completion bash) ||
+    fail "Bash completion omitted smart power commands"
+
+grep -q 'power-off-hard' < <("$tool" completion zsh) ||
+    fail "Zsh completion omitted smart power commands"
 
 printf 'ok - gl-atx tests passed\n'
